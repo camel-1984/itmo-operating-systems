@@ -1,0 +1,13 @@
+APP_NAME=process-watcher
+PID=9310
+RUNNING=1
+WATCH_MODE=file
+WATCH_PATH=/Users/rostislavmolcanov/Documents/itmo/curse2/sem2/os/mac-ubunta/lab3/state/input/events.log
+FIFO_PATH=/Users/rostislavmolcanov/Documents/itmo/curse2/sem2/os/mac-ubunta/lab3/state/input/watcher.fifo
+LOG_FILE=/Users/rostislavmolcanov/Documents/itmo/curse2/sem2/os/mac-ubunta/lab3/state/logs/watcher.log
+MODE_NAME=NORMAL
+EVENTS_PROCESSED=0
+FIFO_EVENTS=0
+FILE_EVENTS=0
+LOOPS=0
+UPDATED_AT=2026-03-25 20:48:07

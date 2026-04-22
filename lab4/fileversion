@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+
+set -eu
+
+STORE_DIR_NAME=".fileversion_store"
+
+error() {
+  printf 'Error: %s\n' "$*" >&2
+  exit 1
+}
+
+require_command() {
+  command -v "$1" >/dev/null 2>&1 || error "no command: $1"
+}
+
+timestamp_file() {
+  date '+%Y-%m-%d_%H-%M-%S'
+}
+
+timestamp_meta() {
+  date '+%Y-%m-%d %H:%M:%S'
+}
+
+sha256_value() {
+  sha256sum "$1" | awk '{print $1}'
+}
+
+inode_value() {
+  stat -c '%i' "$1"
+}
+
+size_value() {
+  stat -c '%s' "$1"
+}
+
+absolute_path() {
+  readlink -f "$1"
+}
+
+store_root() {
+  printf '%s/%s\n' "$HOME" "$STORE_DIR_NAME"
+}
+
+tracked_dir() {
+  local file_path="$1"
+  local base_name
+  base_name="$(basename "$file_path")"
+  printf '%s/%s\n' "$(store_root)" "$base_name"
+}
+
+versions_dir() {
+  printf '%s/versions\n' "$1"
+}
+
+metadata_path() {
+  printf '%s/metadata.json\n' "$1"
+}
+
+current_link_path() {
+  printf '%s/current_version\n' "$1"
+}
+
+ensure_tracked() {
+  local tracked
+  tracked="$(tracked_dir "$1")"
+  [[ -d "$tracked" ]] || error "not initialized: $1"
+  [[ -f "$(metadata_path "$tracked")" ]] || error "no metadata: $1"
+}
+
+init_cmd() {
+  (($# == 1)) || error "init: need file path"
+
+  local input_path="$1"
+  [[ -e "$input_path" ]] || error "no file: $input_path"
+  [[ -f "$input_path" ]] || error "not a file: $input_path"
+
+  local full_path base_name tracked versions metadata version_name now inode size hash
+  full_path="$(absolute_path "$input_path")"
+  base_name="$(basename "$full_path")"
+  tracked="$(tracked_dir "$full_path")"
+  versions="$(versions_dir "$tracked")"
+  metadata="$(metadata_path "$tracked")"
+
+  if [[ -e "$tracked" ]]; then
+    error "version control already initialized for '$full_path'"
+  fi
+
+  mkdir -p "$versions"
+
+  now="$(timestamp_meta)"
+  version_name="v1_$(timestamp_file)"
+  inode="$(inode_value "$full_path")"
+  size="$(size_value "$full_path")"
+  hash="sha256:$(sha256_value "$full_path")"
+
+  ln "$full_path" "$versions/$version_name"
+  ln -sfn "versions/$version_name" "$(current_link_path "$tracked")"
+
+  python3 - "$metadata" "$full_path" "$base_name" "$version_name" "$now" "$inode" "$size" "$hash" <<'PY'
+import json
+import sys
+
+metadata, full_path, base_name, version_name, now, inode, size, hash_value = sys.argv[1:]
+
+data = {
+    "filename": full_path,
+    "basename": base_name,
+    "versions": [
+        {
+            "id": 1,
+            "name": version_name,
+            "timestamp": now,
+            "inode": int(inode),
+            "size": int(size),
+            "comment": "Initial version",
+            "hash": hash_value,
+        }
+    ],
+    "current_version": 1,
+    "created": now,
+    "last_updated": now,
+}
+
+with open(metadata, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+    f.write("\n")
+PY
+
+  printf 'Version control initialized for %s.\n' "$full_path"
+}
+
+commit_cmd() {
+  (($# >= 1)) || error "commit: need file path"
+
+  local input_path="$1"
+  shift
+  ensure_tracked "$input_path"
+
+  local comment full_path tracked metadata current_inode stored_inode existing_version
+  full_path="$(absolute_path "$input_path")"
+  tracked="$(tracked_dir "$full_path")"
+  metadata="$(metadata_path "$tracked")"
+  comment="${*:-No comment}"
+  current_inode="$(inode_value "$full_path")"
+  stored_inode="$(inode_value "$(current_link_path "$tracked")")"
+
+  if [[ "$current_inode" == "$stored_inode" ]]; then
+    printf 'No changes\n'
+    return 0
+  fi
+
+  existing_version="$(python3 - "$metadata" "$current_inode" <<'PY'
+import json
+import sys
+
+metadata, inode = sys.argv[1:]
+
+with open(metadata, encoding="utf-8") as f:
+    data = json.load(f)
+
+for version in data["versions"]:
+    if int(version["inode"]) == int(inode):
+        print(version["name"])
+        break
+PY
+)"
+
+  local version_name version_id now size hash
+  now="$(timestamp_meta)"
+  size="$(size_value "$full_path")"
+  hash="sha256:$(sha256_value "$full_path")"
+
+  if [[ -n "$existing_version" ]]; then
+    version_name="$existing_version"
+    version_id="$(python3 - "$metadata" "$existing_version" <<'PY'
+import json
+import sys
+
+metadata, version_name = sys.argv[1:]
+
+with open(metadata, encoding="utf-8") as f:
+    data = json.load(f)
+
+for version in data["versions"]:
+    if version["name"] == version_name:
+        print(version["id"])
+        break
+PY
+)"
+  else
+    version_id="$(python3 - "$metadata" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+
+print(len(data["versions"]) + 1)
+PY
+)"
+    version_name="v${version_id}_$(timestamp_file)"
+    ln "$full_path" "$(versions_dir "$tracked")/$version_name"
+  fi
+
+  ln -sfn "versions/$version_name" "$(current_link_path "$tracked")"
+
+  python3 - "$metadata" "$version_id" "$version_name" "$now" "$current_inode" "$size" "$comment" "$hash" "$existing_version" <<'PY'
+import json
+import sys
+
+metadata, version_id, version_name, now, inode, size, comment, hash_value, existing_version = sys.argv[1:]
+
+with open(metadata, encoding="utf-8") as f:
+    data = json.load(f)
+
+if not existing_version:
+    data["versions"].append(
+        {
+            "id": int(version_id),
+            "name": version_name,
+            "timestamp": now,
+            "inode": int(inode),
+            "size": int(size),
+            "comment": comment,
+            "hash": hash_value,
+        }
+    )
+
+data["current_version"] = int(version_id)
+data["last_updated"] = now
+
+with open(metadata, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+    f.write("\n")
+PY
+
+  printf 'Committed version %s: %s\n' "$version_id" "$comment"
+}
+
+restore_cmd() {
+  (($# == 2)) || error "restore: need file path and version"
+
+  local input_path="$1"
+  local requested_version="$2"
+
+  ensure_tracked "$input_path"
+
+  local full_path tracked metadata selected
+  full_path="$(absolute_path "$input_path")"
+  tracked="$(tracked_dir "$full_path")"
+  metadata="$(metadata_path "$tracked")"
+
+  selected="$(python3 - "$metadata" "$requested_version" <<'PY'
+import json
+import sys
+
+metadata, requested = sys.argv[1:]
+
+with open(metadata, encoding="utf-8") as f:
+    data = json.load(f)
+
+versions = data["versions"]
+
+if requested == "latest":
+    version = max(versions, key=lambda item: int(item["id"]))
+    print(f'{version["id"]}\t{version["name"]}')
+    sys.exit(0)
+
+for version in versions:
+    if requested == str(version["id"]) or requested == version["name"]:
+        print(f'{version["id"]}\t{version["name"]}')
+        sys.exit(0)
+
+sys.exit(1)
+PY
+)" || error "no version: $requested_version"
+
+  local version_id version_name version_path now
+  version_id="${selected%%$'\t'*}"
+  version_name="${selected#*$'\t'}"
+  version_path="$(versions_dir "$tracked")/$version_name"
+  [[ -f "$version_path" ]] || error "no saved file: $version_path"
+
+  rm -f "$full_path"
+  ln "$version_path" "$full_path"
+  ln -sfn "versions/$version_name" "$(current_link_path "$tracked")"
+
+  now="$(timestamp_meta)"
+  python3 - "$metadata" "$version_id" "$now" <<'PY'
+import json
+import sys
+
+metadata, version_id, now = sys.argv[1:]
+
+with open(metadata, encoding="utf-8") as f:
+    data = json.load(f)
+
+data["current_version"] = int(version_id)
+data["last_updated"] = now
+
+with open(metadata, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+    f.write("\n")
+PY
+
+  printf 'Checked out version %s to %s.\n' "$version_id" "$full_path"
+}
+
+main() {
+  require_command python3
+  require_command readlink
+  require_command stat
+  require_command sha256sum
+
+  (($# >= 1)) || error "bad command"
+
+  case "$1" in
+    init)
+      shift
+      init_cmd "$@"
+      ;;
+    commit)
+      shift
+      commit_cmd "$@"
+      ;;
+    restore)
+      shift
+      restore_cmd "$@"
+      ;;
+    *)
+      error "bad command: $1"
+      ;;
+  esac
+}
+
+main "$@"

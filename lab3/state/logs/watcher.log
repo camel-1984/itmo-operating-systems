@@ -1,0 +1,4 @@
+[2026-03-25 20:45:03] [INFO] Watcher started pid=8526 watch_mode=file watch_path=/Users/rostislavmolcanov/Documents/itmo/curse2/sem2/os/mac-ubunta/lab3/state/input/events.log
+[2026-03-25 20:45:25] [INFO] Watcher started pid=8631 watch_mode=file watch_path=/Users/rostislavmolcanov/Documents/itmo/curse2/sem2/os/mac-ubunta/lab3/state/input/events.log
+[2026-03-25 20:45:40] [INFO] Watcher stopping gracefully pid=8631 total_events=0
+[2026-03-25 20:48:07] [INFO] Watcher started pid=9310 watch_mode=file watch_path=/Users/rostislavmolcanov/Documents/itmo/curse2/sem2/os/mac-ubunta/lab3/state/input/events.log

@@ -1,0 +1,16 @@
+[Unit]
+Description=Process Watcher Service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/process-watcher
+Environment=WATCHER_CONFIG=%h/process-watcher/config/watcher.conf
+ExecStart=%h/process-watcher/bin/watcherctl.sh run
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+
